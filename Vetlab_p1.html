@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Анализы крови — отклонения от нормы</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#69728a; --accent:#2f7d6d; --border:#dde1ea; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171d; --card:#1d222b; --text:#e8ebf2; --muted:#98a1b8; --accent:#4fb3a0; --border:#313846; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:900px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { margin:0 0 18px; color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:16px; }
+  #drop { border:2px dashed var(--border); border-radius:12px; padding:34px 16px; text-align:center; cursor:pointer; color:var(--muted); }
+  #drop.over { border-color:var(--accent); color:var(--accent); }
+  #choose-file { min-height:44px; touch-action:manipulation; }
+  #drop { touch-action:manipulation; }
+  button { font:inherit; background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  #out { white-space:pre-wrap; font-size:17px; min-height:60px; }
+  #files { color:var(--muted); font-size:14px; margin-top:8px; }
+  details summary { cursor:pointer; font-weight:600; }
+  label { display:block; font-size:14px; color:var(--muted); margin-top:10px; }
+  input[type=text] { width:100%; font:inherit; padding:7px 9px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  @media (max-width:600px) { .grid { grid-template-columns:1fr; } }
+  code { background:var(--bg); padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Анализы крови — отклонения от нормы</h1>
+  <p class="sub">Загрузи PDF с результатами — получишь список только тех показателей, что вышли за референс. Работает и с PDF-сканами (текст распознаётся автоматически). Файлы никуда не отправляются: распознавание выполняется в браузере. Для первого OCR-запуска потребуется интернет, чтобы загрузить PaddleOCR и модель.</p>
+
+  <div class="card">
+    <label for="analysisType">Тип анализа</label>
+    <select id="analysisType" style="width:100%;font:inherit;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);margin:6px 0 14px">
+      <option value="cbc">Общий клинический анализ крови</option>
+      <option value="bio">Биохимический анализ крови</option>
+    </select>
+    <div id="drop">Перетащи PDF сюда или нажми, чтобы выбрать файлы</div>
+    <div class="row" style="margin-top:10px">
+      <button id="choose-file" type="button">Выбрать PDF-файл</button>
+    </div>
+    <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
+    <div id="files"></div>
+    <div id="status" style="margin-top:6px;font-size:14px;color:var(--accent)"></div>
+  </div>
+
+  <div class="card">
+    <div id="notes" style="font-size:14px;color:#b4690e;margin-bottom:10px"></div>
+    <div id="out">Здесь появится результат.</div>
+    <div class="row">
+      <button id="copy">Копировать</button>
+      <button id="dl-txt" class="ghost">Скачать .txt</button>
+      <button id="dl-doc" class="ghost">Скачать для Word</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>Шаблон оформления</summary>
+      <label>Заголовок для общего анализа крови<input type="text" id="titleCbc"></label>
+      <label>Заголовок для биохимии<input type="text" id="titleBio"></label>
+      <label>Строка показателя (можно использовать <code>{name}</code> <code>{abbr}</code> <code>{value}</code> <code>{unit}</code> <code>{low}</code> <code>{high}</code> <code>{direction}</code>)
+        <input type="text" id="line"></label>
+      <div class="grid">
+        <label>Маркер списка<input type="text" id="marker"></label>
+        <label>Десятичный разделитель<input type="text" id="dec"></label>
+        <label>Слово для превышения нормы<input type="text" id="up"></label>
+        <label>Слово для значения ниже нормы<input type="text" id="down"></label>
+      </div>
+      <label>Текст, если отклонений нет<input type="text" id="none"></label>
+      <div class="row"><button id="reset" class="ghost">Вернуть шаблон по умолчанию</button></div>
+    </details>
+  </div>
+</main>
+
+<script>const Core = (function () {
+  const UNITS = {
+    "10^9/l": "× 10⁹/л", "10^12/l": "× 10¹²/л", "g/l": "г/л", "g/dl": "г/дл",
+    "mmol/l": "ммоль/л", "umol/l": "мкмоль/л", "µmol/l": "мкмоль/л", "u/l": "Ед/л",
+    "iu/l": "МЕ/л", "mg/dl": "мг/дл", "fl": "фЛ", "pg": "pg (пикограмм)", "%": "%",
+  };
+  const RU = {
+    WBC: "Лейкоциты", RBC: "Эритроциты", HGB: "Гемоглобин", HCT: "Гематокрит", PLT: "Тромбоциты",
+    MCV: "Средний объём эритроцита (MCV)", MCH: "Ср. содержание гемоглобина",
+    MCHC: "Средняя концентрация Hb в эритроците (MCHC)", RDW: "Распределение эритроцитов по объёму (RDW)",
+    MPV: "Средний объём тромбоцита (MPV)", PCT: "Тромбокрит (PCT)",
+    NEU: "Нейтрофилы", LYM: "Лимфоциты", MON: "Моноциты", EOS: "Эозинофилы", BAS: "Базофилы",
+    ALB: "Альбумин", TP: "Общий белок", GLOB: "Глобулин", ALP: "Щелочная фосфатаза",
+    GGT: "ГГТ (γ-глутамилтрансфераза)", ALT: "АЛТ", AST: "АСТ", TBIL: "Общий билирубин",
+    DBIL: "Прямой билирубин", PHOS: "Фосфор", BUN: "Мочевина", CRE: "Креатинин", AMY: "Амилаза",
+    LIPA: "Липаза", CA: "Кальций", GLU: "Глюкоза", TC: "Общий холестерин", CHOL: "Общий холестерин",
+    TG: "Триглицериды", TRIG: "Триглицериды", "K+": "Калий", "NA+": "Натрий", "CL-": "Хлор",
+    TCO2: "Общий углекислый газ", CK: "Креатинкиназа", LDH: "ЛДГ", UA: "Мочевая кислота",
+    MG: "Магний", FE: "Железо", CRP: "С-реактивный белок",
+  };
+  const CBC = new Set(["WBC","RBC","HGB","HCT","PLT","MCV","MCH","MCHC","RDW","RDW-CV","RDW-SD","MPV","PCT","PDW",
+    "NEU","LYM","MON","EOS","BAS","NST","NSG","NSH","SLYM","LLYM","AWBC","RET","NRBC","ETG","SPH","ACA","AGG","HEB","APLT","HDW-CV","HDW-SD","P-LCC","P-LCR"]);
+  // Строгий белый список биохимических сокращений.
+  const BIO = new Set(["ALT","AST","ALP","GGT","TBIL","DBIL","PHOS","BUN","UREA","CRE","AMY","CA","GLU",
+    "TP","ALB","GLOB","TC","CHOL","TG","TRIG","TCO2","CK","LIPA","LDH","UA","MG","FE","CRP",
+    "K+","NA+","CL-","NA","K","CL","CYS-C","CYSTATIN-C"]);
+
+  const NUM = "-?\\d+(?:[.,]\\d+)?";
+  const VAL = "[<≤>≥]?\\s*" + NUM;
+  const RNG = "(?<lo>\\d+(?:[.,]\\d+)?)\\s*[-–—]\\s*(?<hi>\\d+(?:[.,]\\d+)?)";
+  const mk = (arrow) => ({
+    A: new RegExp(`^(?<name>.+?)\\s+(?<val>${VAL})(?:\\s*(?<arrow>${arrow}))?(?:\\s*(?<u1>[^\\s\\d\\-][^\\s]*)|\\s+(?<u2>\\d[^\\s]*))\\s+${RNG}(?:\\s+\\S{1,2})?\\s*$`),
+    B: new RegExp(`^(?<name>.+?)\\s+(?<val>${VAL})(?:\\s*(?<arrow>${arrow}))?\\s+${RNG}\\s+(?<unit>\\S+)\\s*$`),
+  });
+  const RX = mk("[↑↓⬆⬇▲▼⇧⇩]");
+  const RX_OCR = mk("[↑↓⬆⬇▲▼⇧⇩1l|!]");
+  const RE_ABBR = /\(([A-Za-zАВЕКМНОРСТХУавекмнорстху][A-Za-zАВЕКМНОРСТХУавекмнорстху0-9$\/%+\-]*)\)/;
+  const toF = (s) => parseFloat(s.replace(",", "."));
+  const count = (s, ch) => s.split(ch).length - 1;
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  const LOOK = { "А":"A","В":"B","Е":"E","К":"K","М":"M","Н":"H","О":"O","Р":"P","С":"C","Т":"T","Х":"X","У":"Y","$":"S",
+    "а":"A","в":"B","е":"E","к":"K","м":"M","н":"H","о":"O","р":"P","с":"C","т":"T","х":"X","у":"Y" };
+  const KNOWN = ("WBC NEU NST NSG NSH LYM SLYM LLYM MON EOS BAS NEU% NST/WBC% NST/NEU% NSG% NSH/WBC% NSH/NEU% " +
+    "LYM% SLYM% LLYM% MON% EOS% BAS% AWBC RBC HGB HCT MCV MCH MCHC RDW-CV RDW-SD HDW-CV HDW-SD RET ETG ETG% " +
+    "SPH SPH% ACA NRBC NRBC/WBC% AGG HEB HEB% PLT MPV PDW PCT APLT P-LCC P-LCR").split(" ");
+
+  function lev(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+  function fixAbbr(abbr) {
+    let a = abbr.split("").map((c) => LOOK[c] || c).join("").replace(/(?<=[A-Z])0|0(?=[A-Z])/g, "O").replace(/(?<=[A-Z])5|5(?=[A-Z])/g, "S");
+    if (KNOWN.includes(a)) return a;
+    if (a === "MCY") return "MCV";
+    const near = KNOWN.filter((k) => lev(a, k) === 1);
+    return near.length === 1 ? near[0] : a;
+  }
+
+  // типичные ошибки распознавания текста с картинки
+  function fixOcr(line) {
+    line = line.replace(/\s*[©°®•]+\s*$/, "").trim();
+    line = line.replace(/\b10\s?[\^74]?\s?(12|9|2)\/\s?[LlI1.0]*(?=\s|$)/g, (m, e) => "10^" + (e === "2" ? "12" : e) + "/L");
+    line = line.replace(/\bg\/[tl1I]\b/g, "g/L").replace(/\b(PY|Pg|pq|py)\b/g, "pg");
+    line = line.replace(/(\d+)[:;](\d+)[:;](\d+)[:;](\d+)/, "$1.$2-$3.$4");
+    line = line.replace(/(\d+\.\d+)\.(\d+\.\d+)/, "$1-$2");
+    return line;
+  }
+
+  // потерянная десятичная точка: 1433 при норме 2.3-12.5 -> 14.33
+  function repairValue(raw, loS, hiS) {
+    if (/[.,]/.test(raw) || raw.length < 2 || !(/[.,]/.test(loS) || /[.,]/.test(hiS))) return null;
+    const lo = toF(loS), hi = toF(hiS);
+    const dist = (c) => (c >= lo && c <= hi) ? 0 : c > hi ? Math.log(c / hi) : (lo > 0 ? Math.log(lo / c) : 0);
+    const original = toF(raw);
+    const originalDistance = dist(original);
+    // Не вставляем десятичную точку, если исходное число уже укладывается
+    // в референс: иначе, например, "10" превращалось в "1.0".
+    if (originalDistance === 0) return null;
+    let best = null;
+    for (let i = 1; i < raw.length; i++) {
+      const cand = raw.slice(0, i) + "." + raw.slice(i), c = toF(cand);
+      if (!(c > 0)) continue;
+      const d = dist(c);
+      if (!best || d < best.d - 1e-9) best = { cand, d };
+    }
+    // Исправляем только если вставка точки заметно улучшает соответствие
+    // референсу; сами значения вне нормы не заменяем без оснований.
+    return best && best.d + 0.15 < originalDistance ? best.cand : null;
+  }
+
+  function parseLine(line, pending, ocr) {
+    line = line.trim();
+    if (ocr) line = fixOcr(line);
+    // Биохимический формат: ALT Alanine aminotransferase 185U/L 16-130
+    const bioMatch = line.match(/^(?<abbr>[A-Za-z][A-Za-z0-9+/%-]{0,11})\s+(?<eng>.+?)\s+(?<val>[<≤>≥]?\s*-?\d+(?:[.,]\d+)?)\s*(?<arrow>[↑↓⬆⬇▲▼⇧⇩])?\s*(?<unit>10\^?9\/?L|10\^?12\/?L|g\/?L|g\/?dL|mmol\/?L|umol\/?L|µmol\/?L|U\/?L|IU\/?L|fL|pg|%)\s+(?<lo>\d+(?:[.,]\d+)?)\s*[-–—]\s*(?<hi>\d+(?:[.,]\d+)?)/i);
+    if (bioMatch && BIO.has(bioMatch.groups.abbr.toUpperCase())) {
+      const g = bioMatch.groups, abbr = g.abbr.toUpperCase();
+      const rawVal = g.val.replace(/\s+/g, ""), numeric = toF(rawVal.replace(/^[<≤>≥]/, ""));
+      const lo = toF(g.lo), hi = toF(g.hi);
+      let direction = null;
+      if (/[↑⬆▲⇧]/.test(g.arrow || "")) direction = "high";
+      else if (/[↓⬇▼⇩]/.test(g.arrow || "")) direction = "low";
+      else if (numeric < lo && !/^[>≥]/.test(rawVal)) direction = "low";
+      else if (numeric > hi && !/^[<≤]/.test(rawVal)) direction = "high";
+      const names = {ALT:"АЛТ",AST:"АСТ",ALP:"Щелочная фосфатаза",GGT:"ГГТ",TBIL:"Общий билирубин",DBIL:"Прямой билирубин",PHOS:"Фосфор",BUN:"Мочевина",CRE:"Креатинин",AMY:"Амилаза",CA:"Кальций",GLU:"Глюкоза",TP:"Общий белок",ALB:"Альбумин",GLOB:"Глобулин",TC:"Общий холестерин",CHOL:"Общий холестерин",TCO2:"Общий углекислый газ",CK:"Креатинкиназа",LIPA:"Липаза"};
+      return {section:"bio",name:names[abbr] || g.eng.trim(),abbr,value:rawVal,repaired:false,
+        unit:UNITS[g.unit.toLowerCase()] || g.unit,low:g.lo,high:g.hi,direction};
+    }
+    const R = ocr ? RX_OCR : RX;
+    let fmt = "A", m = line.match(R.A);
+    if (!m) { fmt = "B"; m = line.match(R.B); }
+    if (!m) return null;
+    const g = m.groups;
+    let name = g.name.trim();
+    if (pending && count(name, ")") > count(name, "(")) name = pending.trim() + " " + name;
+
+    let abbr, ru, section;
+    const am = name.match(RE_ABBR);
+    if (fmt === "A" && am) {
+      abbr = ocr ? fixAbbr(am[1]) : am[1];
+      ru = name.split("(")[0].trim() || name;
+      const base = abbr.replace(/%$/, "").split("/")[0].toUpperCase();
+      if (/^(Число|Процент|Количество)\s/.test(ru))
+        ru = RU[base] || cap(ru.replace(/^(Число|Процент|Количество)\s+/, ""));
+      section = "cbc";
+    } else {
+      const parts = name.split(/\s+/);
+      abbr = parts[0];
+      const eng = parts.slice(1).join(" ") || abbr;
+      ru = RU[abbr.toUpperCase()] || eng;
+      const base = abbr.replace(/%$/, "").toUpperCase();
+      if (CBC.has(base)) section = "cbc";
+      else if (BIO.has(base)) section = "bio";
+      else return null; // неизвестный показатель не отправляем в биохимию по умолчанию
+    }
+    let rawVal = g.val.replace(/\s+/g, "");
+    const prefix = "<≤>≥".includes(rawVal[0]) ? rawVal[0] : "";
+    let numStr = rawVal.replace(/^[<≤>≥]/, "");
+    let repaired = false;
+    if (ocr && !prefix) {
+      const fixed = repairValue(numStr, g.lo, g.hi);
+      if (fixed) { numStr = fixed; rawVal = fixed; repaired = true; }
+    }
+    const val = toF(numStr), lo = toF(g.lo), hi = toF(g.hi);
+    if ([val, lo, hi].some(Number.isNaN)) return null;
+    let direction = null;
+    if (val < lo && !">≥".includes(prefix || "-")) direction = "low";
+    else if (val > hi && !"<≤".includes(prefix || "-")) direction = "high";
+    const unit = g.unit || g.u1 || g.u2 || "";
+    return {
+      section, name: ru, abbr, value: rawVal, repaired,
+      unit: UNITS[unit.toLowerCase()] || unit, low: g.lo, high: g.hi, direction,
+    };
+  }
+
+  function analyzeLines(lines, ocr) {
+    const rows = []; let pending = "";
+    for (const l of lines) {
+      const combined = pending ? pending + " " + l : l;
+      const r = parseLine(l, pending, ocr) || parseLine(combined, "", ocr);
+      if (r) { rows.push(r); pending = ""; }
+      else if (/^(\\d{1,2}\\.?|Результаты исследования|Параметры|Референтный|диапазон|Низко|Норма|Высоко|Показатели|Контрольный)/i.test(l.trim())) pending = "";
+      else pending = (pending + " " + l).trim().slice(-240);
+    }
+    return rows;
+  }
+
+  // элементы текста pdf.js -> строки (по координате Y, слева направо)
+  function itemsToLines(items) {
+    const its = items.filter((i) => i.str && i.str.trim() !== "")
+      .map((i) => ({ s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || 0 }));
+    its.sort((a, b) => b.y - a.y || a.x - b.x);
+    const rows = [];
+    for (const it of its) {
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(last.y - it.y) <= 3) last.items.push(it);
+      else rows.push({ y: it.y, items: [it] });
+    }
+    return rows.map((r) => {
+      r.items.sort((a, b) => a.x - b.x);
+      let out = "", prevEnd = null;
+      for (const it of r.items) {
+        if (prevEnd !== null) out += it.x - prevEnd > 1 ? " " : "";
+        out += it.s;
+        prevEnd = it.x + it.w;
+      }
+      return out;
+    });
+  }
+
+  const DEFAULTS = {
+    titleCbc: "Отклонения в общем клиническом анализе крови",
+    titleBio: "Отклонения в биохимическом анализе крови",
+    none: "Отклонений не выявлено.",
+    line: "{name} ({abbr}) — {value} {unit} (референс: {low}–{high}) — {direction}",
+    marker: "•", up: "повышение", down: "понижение", dec: ",",
+  };
+
+  function formatRows(rows, cfg, selectedType) {
+    cfg = Object.assign({}, DEFAULTS, cfg || {});
+    const num = (s) => (cfg.dec === "." ? String(s).replace(",", ".") : String(s).replace(".", cfg.dec));
+    const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const sections = selectedType === "cbc" ? [[cfg.titleCbc, "cbc"]] :
+      selectedType === "bio" ? [[cfg.titleBio, "bio"]] : [[cfg.titleCbc, "cbc"], [cfg.titleBio, "bio"]];
+    const out = [];
+    for (const [title, sec] of sections) {
+      const sect = rows.filter((r) => r.section === sec);
+      const bad = sect.filter((r) => r.direction);
+      out.push("<h3>" + esc(title) + "</h3>");
+      if (!sect.length) out.push("<p>Показатели выбранного типа анализа не распознаны в этом файле.</p>");
+      else if (!bad.length) out.push("<p>" + esc(cfg.none) + "</p>");
+      for (const r of bad) {
+        const value = num(r.value) + (r.repaired ? "*" : "");
+        const unit = r.unit ? " " + r.unit : "";
+        const direction = r.direction === "high" ? cfg.up : cfg.down;
+        out.push("<p>" + (cfg.marker ? esc(cfg.marker) + " " : "") +
+          "<strong>" + esc(r.name) + (r.abbr ? " (" + esc(r.abbr) + ")" : "") + "</strong> — " +
+          "<em>" + esc(value + unit + " (референс: " + num(r.low) + "–" + num(r.high) + ")") + "</em> — " +
+          "<em>" + esc(direction) + "</em></p>");
+      }
+    }
+    return out;
+  }
+
+  return { parseLine, analyzeLines, itemsToLines, formatRows, DEFAULTS };
+})();
+if (typeof module !== "undefined") module.exports = Core;
+</script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const fields = ["titleCbc", "titleBio", "line", "marker", "dec", "up", "down", "none"];
+  const KEY = "blood-template-v1";
+  let cfg = Object.assign({}, Core.DEFAULTS);
+  try { Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
+  const fill = () => fields.forEach((f) => ($(f).value = cfg[f]));
+  fill();
+  let cache = [];   // [{name, rows | error}]
+
+  function render() {
+    const parts = [];
+    const selected = $("analysisType").value;
+    for (const f of cache) {
+      if (f.error) { parts.push("<p>Ошибка: " + String(f.error).replace(/[&<>]/g, "") + "</p>"); continue; }
+      if (!f.rows.some((r) => r.section === selected)) continue;
+      if (cache.length > 1) parts.push("<h3>" + f.name.replace(/[&<>"]/g, "") + "</h3>");
+      parts.push(...Core.formatRows(f.rows, cfg, selected));
+    }
+    $("out").innerHTML = parts.join("") || (cache.length
+      ? "<p>В загруженных файлах не найден выбранный тип анализа.</p>"
+      : "<p>Здесь появится результат.</p>");
+    const notes = [];
+    for (const f of cache) if (f.ocr && !f.error)
+      notes.push("⚠ «" + f.name + "» — скан, текст распознан автоматически. Сверь числа с оригиналом." +
+        (f.rows.some((r) => r.repaired) ? " Значения со звёздочкой (*): десятичная точка восстановлена по норме, проверь особенно." : ""));
+    $("notes").textContent = notes.join("\n");
+  }
+
+  $("analysisType").addEventListener("change", render);
+
+  fields.forEach((f) => $(f).addEventListener("input", () => {
+    cfg[f] = $(f).value;
+    try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {}
+    render();
+  }));
+  $("reset").onclick = () => {
+    cfg = Object.assign({}, Core.DEFAULTS);
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    fill(); render();
+  };
+
+  // pdf.js работает без интернета: воркер встроен в страницу
+  const workerSrc = document.getElementById("pdf-worker").textContent;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
+
+  // ---- OCR сканов через PaddleOCR.js (распознавание выполняется в браузере) ----
+  let paddleOcr = null;
+  const setStatus = (s) => ($("status").textContent = s);
+  async function getOcr() {
+    if (paddleOcr) return paddleOcr;
+    setStatus("Загружаю PaddleOCR и русскую модель (при первом запуске нужен интернет)…");
+    const { PaddleOCR } = await import("https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.4.2/+esm");
+    paddleOcr = await PaddleOCR.create({
+      lang: "ru",
+      ocrVersion: "PP-OCRv5",
+      ortOptions: {
+        backend: "wasm",
+        wasmPaths: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/",
+        numThreads: 1,
+        simd: true
+      }
+    });
+    return paddleOcr;
+  }
+  async function ocrPage(page, label) {
+    const vp0 = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: Math.min(3200 / vp0.width, 6) });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+    const engine = await getOcr();
+    setStatus("Распознаю текст PaddleOCR: " + label + "…");
+    const [result] = await engine.predict(canvas);
+    const items = (result && result.items ? result.items : []).filter((x) => x.text && x.text.trim());
+    // Paddle returns line boxes. Sort top-to-bottom, then left-to-right for stable row parsing.
+    const center = (poly) => poly && poly.length ? poly.reduce((a, pt) => a + pt[1], 0) / poly.length : 0;
+    const left = (poly) => poly && poly.length ? Math.min(...poly.map((pt) => pt[0])) : 0;
+    items.sort((a, b) => center(a.poly) - center(b.poly) || left(a.poly) - left(b.poly));
+    return items.map((x) => x.text.trim()).filter(Boolean);
+  }
+
+  async function readPdf(file) {
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const lines = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const content = await (await pdf.getPage(p)).getTextContent();
+      lines.push(...Core.itemsToLines(content.items));
+    }
+    if (lines.some((l) => l.trim())) return { rows: Core.analyzeLines(lines, false), ocr: false };
+    // текста нет - это скан, распознаём страницы
+    const ocrLines = [];
+    for (let p = 1; p <= pdf.numPages; p++)
+      ocrLines.push(...(await ocrPage(await pdf.getPage(p), file.name + ", страница " + p + " из " + pdf.numPages)));
+    return { rows: Core.analyzeLines(ocrLines, true), ocr: true };
+  }
+
+  async function handle(fileList) {
+    const files = [...fileList].filter((f) => /\.pdf$/i.test(f.name));
+    if (!files.length) return;
+    $("files").textContent = "Файлов: " + files.length + " — " + files.map((f) => f.name).join(", ");
+    cache = [];
+    for (const f of files) {
+      try { cache.push(Object.assign({ name: f.name }, await readPdf(f))); }
+      catch (e) { cache.push({ name: f.name, error: e.message || String(e) }); }
+    }
+    setStatus("");
+    render();
+  }
+
+  const drop = $("drop");
+  drop.onclick = () => $("file").click();
+  $("choose-file").onclick = () => $("file").click();
+  $("file").onchange = (e) => {
+    handle(e.target.files);
+    // Позволяет повторно выбрать тот же PDF на iPhone/iPad.
+    e.target.value = "";
+  };
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => handle(e.dataTransfer.files));
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => { e.preventDefault(); handle(e.dataTransfer.files); });
+
+  $("copy").onclick = async () => {
+    const t = $("out").innerText;
+    try { await navigator.clipboard.writeText(t); }
+    catch (e) { const r = document.createRange(); r.selectNodeContents($("out")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand("copy"); }
+    $("copy").textContent = "Скопировано ✓"; setTimeout(() => ($("copy").textContent = "Копировать"), 1500);
+  };
+  function download(name, mime, text) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["\ufeff" + text], { type: mime }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  $("dl-txt").onclick = () => download("analizy.txt", "text/plain;charset=utf-8", $("out").innerText);
+  $("dl-doc").onclick = () => {
+    download("analizy.doc", "application/msword",
+      '<html><head><meta charset="utf-8"></head><body style="font-family:Calibri;font-size:12pt">' + $("out").innerHTML + "</body></html>");
+  };
+})();
+</script>
+</body>
+</html>
